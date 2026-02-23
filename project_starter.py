@@ -1,18 +1,16 @@
 import numpy as np
 import pandas as pd
 import os
+import sys
 import time
-import asyncio
 from dotenv import load_dotenv
 import ast
 from sqlalchemy.sql import text
 from datetime import datetime, timedelta
 from typing import Dict, List, Union
 from sqlalchemy import create_engine, Engine
-from openai import OpenAI
-from pydantic_ai import Agent
-from pydantic_ai.tools import Tool
-from pydantic import BaseModel
+from crewai import Agent, Task, Crew
+from crewai.tools import tool
 
 # Create an SQLite database
 db_engine = create_engine("sqlite:///munder_difflin.db")
@@ -312,6 +310,14 @@ def get_all_inventory(as_of_date: str) -> Dict[str, int]:
     Returns:
         Dict[str, int]: A dictionary mapping item names to their current stock levels.
     """
+    # Normalize date format to handle both YYYY-MM-DD and ISO format with time
+    # Convert YYYY-MM-DD to ISO format with time for proper comparison
+    if len(as_of_date) == 10 and 'T' not in as_of_date:
+        # Date-only format, add time to ensure it includes the full day
+        as_of_date_iso = f"{as_of_date}T23:59:59"
+    else:
+        as_of_date_iso = as_of_date
+    
     # SQL query to compute stock levels per item as of the given date
     query = """
         SELECT
@@ -328,8 +334,8 @@ def get_all_inventory(as_of_date: str) -> Dict[str, int]:
         HAVING stock > 0
     """
 
-    # Execute the query with the date parameter
-    result = pd.read_sql(query, db_engine, params={"as_of_date": as_of_date})
+    # Execute the query with the normalized date parameter
+    result = pd.read_sql(query, db_engine, params={"as_of_date": as_of_date_iso})
 
     # Convert the result into a dictionary {item_name: stock}
     return dict(zip(result["item_name"], result["stock"]))
@@ -351,6 +357,14 @@ def get_stock_level(item_name: str, as_of_date: Union[str, datetime]) -> pd.Data
     # Convert date to ISO string format if it's a datetime object
     if isinstance(as_of_date, datetime):
         as_of_date = as_of_date.isoformat()
+    
+    # Normalize date format to handle both YYYY-MM-DD and ISO format with time
+    # Convert YYYY-MM-DD to ISO format with time for proper comparison
+    if len(as_of_date) == 10 and 'T' not in as_of_date:
+        # Date-only format, add time to ensure it includes the full day
+        as_of_date_iso = f"{as_of_date}T23:59:59"
+    else:
+        as_of_date_iso = as_of_date
 
     # SQL query to compute net stock level for the item
     stock_query = """
@@ -370,7 +384,7 @@ def get_stock_level(item_name: str, as_of_date: Union[str, datetime]) -> pd.Data
     return pd.read_sql(
         stock_query,
         db_engine,
-        params={"item_name": item_name, "as_of_date": as_of_date},
+        params={"item_name": item_name, "as_of_date": as_of_date_iso},
     )
 
 def get_supplier_delivery_date(input_date_str: str, quantity: int) -> str:
@@ -595,157 +609,123 @@ def search_quote_history(search_terms: List[str], limit: int = 5) -> List[Dict]:
 ########################
 
 
-#Set up and load your env parameters and instantiate your model.
+# Set up and load your env parameters for CrewAI
 
 # Load environment variables
 load_dotenv()
 
-# Set up OpenAI client using API key from environment
+# Verify OpenAI API key is set (CrewAI will use it from environment)
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 if not OPENAI_API_KEY:
     raise ValueError("OPENAI_API_KEY not found in environment variables. Please check your .env file.")
-#print the OPENAI_API_KEY
-print(f"OPENAI_API_KEY: {OPENAI_API_KEY}")
 
-openai_client = OpenAI(api_key=OPENAI_API_KEY)
-
-# For compatibility, you could specify a default model name for agent instantiation.
-DEFAULT_MODEL_NAME = os.getenv("OPENAI_MODEL", "gpt-4.1-nano")  # Use GPT-4o as default if model not specified
-
-
+# Optional: Set model name (CrewAI defaults to gpt-4 if not specified)
+# You can set OPENAI_MODEL in .env file or use default
+os.environ.setdefault("OPENAI_MODEL", os.getenv("OPENAI_MODEL", "gpt-4"))
 
 """Set up tools for your agents to use, these should be methods that combine the database functions above
- and apply criteria to them to ensure that the flow of the system is correct. Use Pydantic AI framework for your tools."""
+ and apply criteria to them to ensure that the flow of the system is correct. Use CrewAI framework for your tools."""
 
 
-# Tools for inventory agent
+# Tools for inventory agent - Converted to CrewAI format
 
-class CheckStockInput(BaseModel):
-    """Input for checking stock level of a specific item."""
-    item_name: str
-    as_of_date: str
-
-class StockLevelOutput(BaseModel):
-    """Output containing stock level information."""
-    item_name: str
-    current_stock: int
-
-def check_stock_level(data: CheckStockInput) -> StockLevelOutput:
+@tool
+def check_stock_level(item_name: str, as_of_date: str) -> str:
     """
     Check the current stock level of a specific item as of a given date.
     
     Args:
-        data: Contains item_name and as_of_date (ISO format YYYY-MM-DD)
+        item_name: The name of the item to check
+        as_of_date: Date in ISO format YYYY-MM-DD
     
     Returns:
-        Stock level information including item name and current stock count
+        String containing stock level information including item name and current stock count
     """
-    stock_df = get_stock_level(data.item_name, data.as_of_date)
+    stock_df = get_stock_level(item_name, as_of_date)
     stock = int(stock_df["current_stock"].iloc[0]) if not stock_df.empty else 0
-    return StockLevelOutput(item_name=data.item_name, current_stock=stock)
+    return f"Item: {item_name}, Current Stock: {stock} (as of {as_of_date})"
 
-class GetAllInventoryInput(BaseModel):
-    """Input for getting all inventory items."""
-    as_of_date: str
-
-class InventoryOutput(BaseModel):
-    """Output containing all inventory items with stock levels."""
-    inventory: Dict[str, int]
-
-def get_all_inventory_items(data: GetAllInventoryInput) -> InventoryOutput:
+@tool
+def get_all_inventory_items(as_of_date: str) -> str:
     """
     Get all inventory items with their stock levels as of a given date.
     Only returns items with positive stock.
     
     Args:
-        data: Contains as_of_date (ISO format YYYY-MM-DD)
+        as_of_date: Date in ISO format YYYY-MM-DD
     
     Returns:
-        Dictionary mapping item names to their stock levels
+        String representation of dictionary mapping item names to their stock levels
     """
-    inventory = get_all_inventory(data.as_of_date)
-    return InventoryOutput(inventory=inventory)
+    inventory = get_all_inventory(as_of_date)
+    if not inventory:
+        return f"No inventory items available as of {as_of_date}"
+    
+    inventory_str = "\n".join([f"{item}: {qty} units" for item, qty in inventory.items()])
+    return f"Inventory as of {as_of_date}:\n{inventory_str}"
 
 
-# Tools for quoting agent
+# Tools for quoting agent - Converted to CrewAI format
 
-class SearchQuotesInput(BaseModel):
-    """Input for searching quote history."""
-    search_terms: List[str]
-    limit: int = 5
-
-class QuoteResult(BaseModel):
-    """Result from a quote search."""
-    original_request: str
-    total_amount: float
-    quote_explanation: str
-    job_type: str
-    order_size: str
-    event_type: str
-    order_date: str
-
-class SearchQuotesOutput(BaseModel):
-    """Output containing matching quotes."""
-    quotes: List[QuoteResult]
-
-def search_historical_quotes(data: SearchQuotesInput) -> SearchQuotesOutput:
+@tool
+def search_historical_quotes(search_terms: str, limit: int = 5) -> str:
     """
     Search for historical quotes matching the provided search terms.
     Searches both customer requests and quote explanations.
     
     Args:
-        data: Contains search_terms (list of keywords) and optional limit (default 5)
+        search_terms: Comma-separated list of keywords to search for
+        limit: Maximum number of quotes to return (default 5)
     
     Returns:
-        List of matching quotes with their details
+        String containing matching quotes with their details
     """
-    results = search_quote_history(data.search_terms, data.limit)
-    quotes = [
-        QuoteResult(
-            original_request=r.get("original_request", ""),
-            total_amount=float(r.get("total_amount", 0.0)),
-            quote_explanation=r.get("quote_explanation", ""),
-            job_type=r.get("job_type", ""),
-            order_size=r.get("order_size", ""),
-            event_type=r.get("event_type", ""),
-            order_date=str(r.get("order_date", ""))
-        )
-        for r in results
-    ]
-    return SearchQuotesOutput(quotes=quotes)
-
-
-# Tools for ordering agent
-
-class CreateTransactionInput(BaseModel):
-    """Input for creating a transaction.
+    # Convert comma-separated string to list
+    terms_list = [term.strip() for term in search_terms.split(",") if term.strip()]
+    if not terms_list:
+        return "No search terms provided"
     
-    transaction_type: Must be 'stock_orders' (or 'stock_order', 'order', 'purchase', 'buy') 
-                      for purchasing inventory, or 'sales' (or 'sale', 'sell') for customer sales.
-    """
-    item_name: str
-    transaction_type: str  # 'stock_orders' or 'sales' (case-insensitive, accepts variations)
-    quantity: int
-    price: float
-    date: str  # ISO format YYYY-MM-DD
+    results = search_quote_history(terms_list, limit)
+    if not results:
+        return f"No matching quotes found for terms: {search_terms}"
+    
+    quotes_text = []
+    for i, r in enumerate(results, 1):
+        quote_text = f"""
+Quote {i}:
+- Original Request: {r.get('original_request', 'N/A')}
+- Total Amount: ${r.get('total_amount', 0.0):.2f}
+- Quote Explanation: {r.get('quote_explanation', 'N/A')}
+- Job Type: {r.get('job_type', 'N/A')}
+- Order Size: {r.get('order_size', 'N/A')}
+- Event Type: {r.get('event_type', 'N/A')}
+- Order Date: {r.get('order_date', 'N/A')}
+"""
+        quotes_text.append(quote_text)
+    
+    return "\n".join(quotes_text)
 
-class TransactionOutput(BaseModel):
-    """Output from creating a transaction."""
-    transaction_id: int
-    message: str
 
-def create_order_transaction(data: CreateTransactionInput) -> TransactionOutput:
+# Tools for ordering agent - Converted to CrewAI format
+
+@tool
+def create_order_transaction(item_name: str, transaction_type: str, quantity: int, price: float, date: str) -> str:
     """
     Create a new transaction (stock order or sale) in the database.
     
     Args:
-        data: Contains item_name, transaction_type, quantity, price, and date
+        item_name: Name of the item
+        transaction_type: 'stock_orders' (or 'stock_order', 'order', 'purchase', 'buy') 
+                         for purchasing inventory, or 'sales' (or 'sale', 'sell') for customer sales
+        quantity: Number of units
+        price: Total price for the transaction
+        date: Date in ISO format YYYY-MM-DD
     
     Returns:
-        Transaction ID and confirmation message
+        String confirmation with transaction ID
     """
     # Normalize transaction type (handle common variations)
-    transaction_type = data.transaction_type.lower().strip()
+    normalized_type = transaction_type.lower().strip()
     
     # Map common variations to correct values
     type_mapping = {
@@ -759,197 +739,179 @@ def create_order_transaction(data: CreateTransactionInput) -> TransactionOutput:
         "sell": "sales"
     }
     
-    if transaction_type not in type_mapping:
-        raise ValueError(
-            f"Invalid transaction type: '{data.transaction_type}'. "
-            f"Must be one of: 'stock_orders' (or 'stock_order', 'order', 'purchase') "
-            f"or 'sales' (or 'sale', 'sell')"
+    if normalized_type not in type_mapping:
+        return f"Error: Invalid transaction type '{transaction_type}'. Must be one of: 'stock_orders' (or 'stock_order', 'order', 'purchase') or 'sales' (or 'sale', 'sell')"
+    
+    normalized_type = type_mapping[normalized_type]
+    
+    try:
+        transaction_id = create_transaction(
+            item_name=item_name,
+            transaction_type=normalized_type,
+            quantity=quantity,
+            price=price,
+            date=date
         )
-    
-    normalized_type = type_mapping[transaction_type]
-    
-    transaction_id = create_transaction(
-        item_name=data.item_name,
-        transaction_type=normalized_type,
-        quantity=data.quantity,
-        price=data.price,
-        date=data.date
-    )
-    return TransactionOutput(
-        transaction_id=transaction_id,
-        message=f"Successfully created {normalized_type} transaction for {data.item_name}"
-    )
+        return f"Successfully created {normalized_type} transaction (ID: {transaction_id}) for {item_name}: {quantity} units at ${price:.2f} on {date}"
+    except Exception as e:
+        return f"Error creating transaction: {str(e)}"
 
-class CashBalanceInput(BaseModel):
-    """Input for checking cash balance."""
-    as_of_date: str
-
-class CashBalanceOutput(BaseModel):
-    """Output containing cash balance."""
-    cash_balance: float
-    as_of_date: str
-
-def get_cash_balance_info(data: CashBalanceInput) -> CashBalanceOutput:
+@tool
+def get_cash_balance_info(as_of_date: str) -> str:
     """
     Get the current cash balance as of a given date.
     Calculated as total sales revenue minus total stock purchase costs.
     
     Args:
-        data: Contains as_of_date (ISO format YYYY-MM-DD)
+        as_of_date: Date in ISO format YYYY-MM-DD
     
     Returns:
-        Cash balance amount and the date it's calculated for
+        String containing cash balance amount and the date
     """
-    balance = get_cash_balance(data.as_of_date)
-    return CashBalanceOutput(cash_balance=balance, as_of_date=data.as_of_date)
+    balance = get_cash_balance(as_of_date)
+    return f"Cash balance as of {as_of_date}: ${balance:.2f}"
 
-class DeliveryDateInput(BaseModel):
-    """Input for checking supplier delivery date."""
-    input_date: str  # ISO format YYYY-MM-DD
-    quantity: int
-
-class DeliveryDateOutput(BaseModel):
-    """Output containing estimated delivery date."""
-    delivery_date: str
-    input_date: str
-    quantity: int
-
-def check_delivery_date(data: DeliveryDateInput) -> DeliveryDateOutput:
+@tool
+def check_delivery_date(input_date: str, quantity: int) -> str:
     """
     Estimate the supplier delivery date based on order quantity.
     Lead times: ≤10 units (same day), 11-100 (1 day), 101-1000 (4 days), >1000 (7 days).
     
     Args:
-        data: Contains input_date (ISO format) and quantity
+        input_date: Starting date in ISO format YYYY-MM-DD
+        quantity: Number of units in the order
     
     Returns:
-        Estimated delivery date, input date, and quantity
+        String containing estimated delivery date, input date, and quantity
     """
-    delivery_date = get_supplier_delivery_date(data.input_date, data.quantity)
-    return DeliveryDateOutput(
-        delivery_date=delivery_date,
-        input_date=data.input_date,
-        quantity=data.quantity
-    )
+    delivery_date = get_supplier_delivery_date(input_date, quantity)
+    return f"Estimated delivery date for {quantity} units (ordered on {input_date}): {delivery_date}"
 
 
-# Set up your agents and create an orchestration agent that will manage them.
+# Set up CrewAI agents, tasks, and crew
 
 # Inventory Agent - Handles inventory queries and stock level checks
 inventory_agent = Agent(
-    model=f'openai:{DEFAULT_MODEL_NAME}',
-    system_prompt="""You are an inventory management agent. Your role is to:
-    - Check stock levels for specific items
-    - Provide comprehensive inventory information
-    - Help determine availability of items for orders
-    - Report on inventory status as of specific dates
-    
-    Always use the tools provided to get accurate, real-time inventory data.
-    Format dates as YYYY-MM-DD (ISO format).""",
-    tools=[Tool(check_stock_level), Tool(get_all_inventory_items)]
+    role='Inventory Manager',
+    goal='Check stock levels for specific items and provide comprehensive inventory information to help determine availability of items for orders',
+    backstory="""You are an expert inventory management specialist with years of experience 
+    tracking stock levels and managing warehouse operations. You excel at providing accurate, 
+    real-time inventory data and helping determine item availability for customer orders. 
+    You always format dates as YYYY-MM-DD (ISO format).""",
+    tools=[check_stock_level, get_all_inventory_items],
+    verbose=True,
+    allow_delegation=False
 )
 
 # Quoting Agent - Handles quote generation and historical quote searches
 quoting_agent = Agent(
-    model=f'openai:{DEFAULT_MODEL_NAME}',
-    system_prompt="""You are a quoting agent. Your role is to:
-    - Search historical quotes to find similar past orders
-    - Help generate accurate quotes based on historical data
-    - Analyze quote patterns and pricing trends
-    - Provide insights from past quote requests and their outcomes
-    
-    Use the search tool to find relevant historical quotes that match customer requirements.
-    This helps inform pricing and quote generation decisions.""",
-    tools=[Tool(search_historical_quotes)]
+    role='Quote Specialist',
+    goal='Search historical quotes to find similar past orders and help generate accurate quotes based on historical data',
+    backstory="""You are a seasoned sales and pricing specialist with deep knowledge of 
+    historical quotes and pricing patterns. You excel at finding relevant past orders that 
+    match customer requirements and using that information to inform pricing decisions. 
+    Your analysis helps ensure competitive and accurate quotes.""",
+    tools=[search_historical_quotes],
+    verbose=True,
+    allow_delegation=False
 )
 
 # Ordering Agent - Handles order transactions, cash management, and delivery estimates
 ordering_agent = Agent(
-    model=f'openai:{DEFAULT_MODEL_NAME}',
-    system_prompt="""You are an ordering agent. Your role is to:
-    - Create transactions for stock orders and sales
-    - Check cash balance before making purchase decisions
-    - Calculate delivery dates for orders
-    - Ensure sufficient cash is available before ordering stock
-    - Record sales transactions when orders are fulfilled
-    
-    Always check cash balance before creating stock orders.
-    Verify that the company has sufficient funds.
-    Format dates as YYYY-MM-DD (ISO format).""",
-    tools=[Tool(create_order_transaction), Tool(get_cash_balance_info), Tool(check_delivery_date)]
+    role='Order Processor',
+    goal='Create transactions for stock orders and sales, manage cash balance, and calculate delivery dates',
+    backstory="""You are a meticulous order processing specialist responsible for managing 
+    all transactions. You always check cash balance before making purchase decisions and 
+    ensure the company has sufficient funds. You calculate accurate delivery dates and 
+    record all sales transactions when orders are fulfilled. You format dates as YYYY-MM-DD (ISO format).""",
+    tools=[create_order_transaction, get_cash_balance_info, check_delivery_date],
+    verbose=True,
+    allow_delegation=False
 )
 
 # Orchestration Agent - Coordinates between all specialized agents
 orchestration_agent = Agent(
-    model=f'openai:{DEFAULT_MODEL_NAME}',
-    system_prompt="""You are an orchestration agent managing a multi-agent inventory management system.
-    
-    You coordinate three specialized agents:
-    1. **Inventory Agent**: Checks stock levels and inventory status
-    2. **Quoting Agent**: Searches historical quotes for pricing guidance
-    3. **Ordering Agent**: Creates transactions, manages cash, and calculates delivery dates
-    
-    Your responsibilities:
-    - Route customer requests to the appropriate specialized agent
-    - Coordinate multi-step workflows that require multiple agents
-    - Ensure proper workflow: check inventory → generate quote → process order
-    - Maintain context across agent interactions
-    
-    When a request comes in:
-    1. Determine which agent(s) are needed
-    2. Call the appropriate agent(s) with clear instructions
-    3. Synthesize the results into a comprehensive response
-    
-    Always ensure agents have the correct date format (YYYY-MM-DD) and required parameters.""",
-    tools=[Tool(check_stock_level), Tool(get_all_inventory_items), Tool(search_historical_quotes), 
-           Tool(create_order_transaction), Tool(get_cash_balance_info), Tool(check_delivery_date)]
+    role='Operations Coordinator',
+    goal='Coordinate customer requests across specialized agents and synthesize results into comprehensive responses',
+    backstory="""You are an experienced operations coordinator managing a multi-agent 
+    inventory management system. You coordinate three specialized agents: Inventory Manager 
+    (checks stock levels), Quote Specialist (searches historical quotes), and Order Processor 
+    (creates transactions and manages cash). Your responsibilities include routing customer 
+    requests to appropriate agents, coordinating multi-step workflows, and ensuring proper 
+    workflow: check inventory → generate quote → process order. You maintain context across 
+    agent interactions and always ensure agents have the correct date format (YYYY-MM-DD) 
+    and required parameters.""",
+    tools=[check_stock_level, get_all_inventory_items, search_historical_quotes, 
+           create_order_transaction, get_cash_balance_info, check_delivery_date],
+    verbose=True,
+    allow_delegation=True
 )
 
 
-# Run your test scenarios by writing them here. Make sure to keep track of them.
-
-def debug_agent_result(result, verbose=False):
+# Create tasks for the crew
+def create_orchestration_task(request: str) -> Task:
     """
-    Helper function to debug pydantic-ai Agent run results.
+    Create a task for the orchestration agent to process a customer request.
     
     Args:
-        result: The result object from agent.run()
-        verbose: If True, print detailed information
+        request: The customer request string
+    
+    Returns:
+        Task object for the crew
     """
-    debug_info = {
-        'result_type': type(result).__name__,
-        'attributes': dir(result),
-    }
-    
-    # Extract response text (use result.output as result.data is deprecated)
-    if hasattr(result, 'output'):
-        debug_info['response'] = result.output
-    elif hasattr(result, 'data'):
-        # Fallback for older versions (deprecated)
-        debug_info['response'] = result.data
-    elif hasattr(result, 'text'):
-        debug_info['response'] = result.text
-    else:
-        debug_info['response'] = str(result)
-    
-    # Check for messages
-    if hasattr(result, 'all_messages'):
-        messages = result.all_messages()
-        debug_info['message_count'] = len(messages)
-        if verbose:
-            debug_info['messages'] = messages
-    
-    # Check for usage
-    if hasattr(result, 'usage'):
-        debug_info['usage'] = result.usage
-    
-    # Check for tool calls/results
-    if hasattr(result, 'tool_calls'):
-        debug_info['tool_calls'] = result.tool_calls
-    
-    return debug_info
+    return Task(
+        description=f"""Process the following customer request: {request}
+        
+        IMPORTANT: Extract the date from the request (it will be in the format "Date of request: YYYY-MM-DD"). 
+        Use this date for ALL tool calls that require a date parameter (as_of_date, date, input_date).
+        
+        Your task is to:
+        1. Extract the request date from the customer request
+        2. Understand the customer's requirements
+        3. Check inventory availability if items are requested (use the extracted date for as_of_date parameter)
+        4. Search historical quotes for pricing guidance if needed
+        5. Generate an appropriate quote or response
+        6. Process any orders if the customer accepts (use the extracted date for date parameter)
+        7. Provide a comprehensive response to the customer
+        
+        When calling tools, ALWAYS provide ALL required parameters:
+        - check_stock_level requires: item_name (string) and as_of_date (string in YYYY-MM-DD format)
+        - get_all_inventory_items requires: as_of_date (string in YYYY-MM-DD format)
+        - get_cash_balance_info requires: as_of_date (string in YYYY-MM-DD format)
+        - create_order_transaction requires: item_name, transaction_type, quantity, price, date (all as strings/numbers)
+        - check_delivery_date requires: input_date (string in YYYY-MM-DD format) and quantity (integer)
+        
+        Use the appropriate tools and coordinate with other agents as needed.
+        Always format dates as YYYY-MM-DD (ISO format).""",
+        agent=orchestration_agent,
+        expected_output="A comprehensive response to the customer request, including inventory checks, quotes, and any actions taken."
+    )
 
-async def run_test_scenarios():
+# Create the crew
+def create_inventory_crew() -> Crew:
+    """
+    Create a CrewAI crew with all agents and their tasks.
+    
+    Returns:
+        Crew object ready to execute tasks
+    """
+    return Crew(
+        agents=[inventory_agent, quoting_agent, ordering_agent, orchestration_agent],
+        tasks=[],  # Tasks will be created dynamically for each request
+        verbose=True,
+        process="sequential"  # Process tasks sequentially
+    )
+
+# Run your test scenarios by writing them here. Make sure to keep track of them.
+
+def run_test_scenarios(quote_index=None):
+    """
+    Run test scenarios for quote requests.
+    
+    Args:
+        quote_index (int, optional): If provided, process only the quote at this index (0-based).
+                                     If None, process all quotes.
+    """
     
     print("Initializing Database...")
     init_database(db_engine)
@@ -960,9 +922,24 @@ async def run_test_scenarios():
         )
         quote_requests_sample.dropna(subset=["request_date"], inplace=True)
         quote_requests_sample = quote_requests_sample.sort_values("request_date")
+        quote_requests_sample = quote_requests_sample.reset_index(drop=True)
     except Exception as e:
         print(f"FATAL: Error loading test data: {e}")
         return
+    
+    # If quote_index is specified, filter to that specific quote
+    if quote_index is not None:
+        total_quotes = len(quote_requests_sample)
+        if quote_index < 0 or quote_index >= total_quotes:
+            print(f"ERROR: Quote index {quote_index} is out of range.")
+            print(f"Valid range: 0 to {total_quotes - 1}")
+            print(f"\nAvailable quotes:")
+            for i, row in quote_requests_sample.iterrows():
+                print(f"  [{i}] {row['job']} - {row['event']} ({row['request_date'].strftime('%Y-%m-%d')})")
+            return
+        
+        quote_requests_sample = quote_requests_sample.iloc[[quote_index]]
+        print(f"[INFO] Processing quote index {quote_index} only (out of {total_quotes} total quotes)")
 
     #quote_requests_sample = pd.read_csv("quote_requests_sample.csv")
 
@@ -993,43 +970,123 @@ async def run_test_scenarios():
         # Process request
         request_with_date = f"{row['request']} (Date of request: {request_date})"
 
-
-        # Run the orchestration agent with debugging
+        # Create task and crew for this request
         try:
-            result = await orchestration_agent.run(request_with_date)
+            task = create_orchestration_task(request_with_date)
+            crew = Crew(
+                agents=[inventory_agent, quoting_agent, ordering_agent, orchestration_agent],
+                tasks=[task],
+                verbose=True,
+                process="sequential"
+            )
             
-            # Use helper function to extract debug info
-            debug_info = debug_agent_result(result, verbose=False)
-            response_text = debug_info['response']
+            # Execute the crew
+            print(f"\n[INFO] Executing crew for request {idx+1}...")
+            print(f"[INFO] This may take 30-120 seconds depending on API response time...")
+            result = crew.kickoff()
             
-            # Print debug information
-            print(f"\n[DEBUG] Agent Run Details:")
-            print(f"  - Result type: {debug_info['result_type']}")
-            print(f"  - Response length: {len(str(response_text))} chars")
-            print(f"  - Response preview: {str(response_text)[:200]}..." if len(str(response_text)) > 200 else f"  - Response: {response_text}")
+            # Extract response from CrewAI result
+            if hasattr(result, 'raw'):
+                response = result.raw
+            elif hasattr(result, 'output'):
+                response = result.output
+            else:
+                response = str(result)
             
-            if 'message_count' in debug_info:
-                print(f"  - Messages in conversation: {debug_info['message_count']}")
+            print(f"\n[SUCCESS] Crew execution completed")
+            print(f"  - Response length: {len(str(response))} chars")
             
-            if 'usage' in debug_info:
-                print(f"  - Token usage: {debug_info['usage']}")
-            
-            if 'tool_calls' in debug_info:
-                print(f"  - Tool calls: {debug_info['tool_calls']}")
-            
-            # For more detailed debugging, uncomment:
-            # print(f"  - Available attributes: {debug_info['attributes']}")
-            
-            response = response_text
+        except KeyboardInterrupt:
+            print(f"\n{'='*60}")
+            print("⚠️  EXECUTION INTERRUPTED BY USER")
+            print(f"{'='*60}")
+            print("\nThe script was interrupted (Ctrl+C) while processing request {idx+1}.")
+            print("\nPossible reasons:")
+            print("  • API call was taking too long")
+            print("  • User manually interrupted the process")
+            print("\nWhat happened:")
+            print(f"  • Successfully processed: {idx} request(s)")
+            print(f"  • Interrupted during: Request {idx+1}")
+            print(f"  • Request date: {request_date}")
+            print("\nTo continue:")
+            print("  • Re-run the script - it will process all requests from the beginning")
+            print("  • Or wait longer for API responses (they can take 30-120 seconds)")
+            print(f"{'='*60}\n")
+            response = f"Execution interrupted by user during request {idx+1}"
+            # Save partial results before exiting
+            if results:
+                pd.DataFrame(results).to_csv("test_results.csv", index=False)
+                print(f"[INFO] Partial results saved to test_results.csv")
+            raise  # Re-raise to exit gracefully
             
         except Exception as e:
-            print(f"\n[ERROR] Agent run failed!")
-            print(f"  - Error type: {type(e).__name__}")
-            print(f"  - Error message: {str(e)}")
-            import traceback
-            print(f"\n[TRACEBACK]")
-            traceback.print_exc()
-            response = f"Error processing request: {str(e)}"
+            error_type = type(e).__name__
+            error_msg = str(e)
+            
+            print(f"\n{'='*60}")
+            print("❌ CREW EXECUTION ERROR")
+            print(f"{'='*60}")
+            print(f"\nError Type: {error_type}")
+            print(f"Error Message: {error_msg}")
+            
+            # Provide helpful context based on error type
+            if "API" in error_type or "openai" in error_msg.lower() or "api" in error_msg.lower():
+                print("\n🔍 This appears to be an API-related error.")
+                print("\nPossible causes:")
+                print("  • Invalid or missing OPENAI_API_KEY in .env file")
+                print("  • API rate limit exceeded")
+                print("  • Network connectivity issues")
+                print("  • Invalid model name in OPENAI_MODEL")
+                print("\nSolutions:")
+                print("  • Check your .env file has a valid OPENAI_API_KEY")
+                print("  • Verify your API key has sufficient credits")
+                print("  • Check your internet connection")
+                print("  • Wait a few minutes if rate limited, then retry")
+                
+            elif "validation" in error_msg.lower() or "ValidationError" in error_type:
+                print("\n🔍 This appears to be a validation error.")
+                print("\nPossible causes:")
+                print("  • Tool parameters not provided correctly by agent")
+                print("  • Date format issues (should be YYYY-MM-DD)")
+                print("  • Missing required parameters in tool calls")
+                print("\nSolutions:")
+                print("  • Check that dates are in YYYY-MM-DD format")
+                print("  • Review tool definitions in project_starter.py")
+                print("  • This may be a CrewAI 0.1.32 compatibility issue")
+                
+            elif "timeout" in error_msg.lower() or "Timeout" in error_type:
+                print("\n🔍 This appears to be a timeout error.")
+                print("\nPossible causes:")
+                print("  • API response taking too long")
+                print("  • Network connectivity issues")
+                print("\nSolutions:")
+                print("  • Retry the request")
+                print("  • Check your internet connection")
+                print("  • Consider using a faster model (e.g., gpt-4o-mini)")
+                
+            else:
+                print("\n🔍 General error occurred during crew execution.")
+                print("\nTroubleshooting steps:")
+                print("  1. Check the error message above for specific details")
+                print("  2. Verify all dependencies are installed: pip install -r requirements.txt")
+                print("  3. Ensure database files are accessible")
+                print("  4. Check that CSV files (quote_requests.csv, quotes.csv) exist")
+            
+            print(f"\nRequest that failed:")
+            print(f"  • Request ID: {idx+1}")
+            print(f"  • Request Date: {request_date}")
+            print(f"  • Request: {row['request'][:100]}...")
+            
+            print(f"\n{'='*60}\n")
+            
+            # Optionally print full traceback in debug mode
+            import os
+            if os.getenv("DEBUG", "false").lower() == "true":
+                import traceback
+                print("[DEBUG MODE] Full traceback:")
+                traceback.print_exc()
+            
+            response = f"Error processing request: {error_type}: {error_msg}"
 
         # Update state
         report = generate_financial_report(request_date)
@@ -1058,6 +1115,11 @@ async def run_test_scenarios():
     print("\n===== FINAL FINANCIAL REPORT =====")
     print(f"Final Cash: ${final_report['cash_balance']:.2f}")
     print(f"Final Inventory: ${final_report['inventory_value']:.2f}")
+    
+    if quote_index is not None:
+        print(f"\n[INFO] Processed 1 quote (index {quote_index})")
+    else:
+        print(f"\n[INFO] Processed {len(results)} quotes")
 
     # Save results
     pd.DataFrame(results).to_csv("test_results.csv", index=False)
@@ -1065,4 +1127,73 @@ async def run_test_scenarios():
 
 
 if __name__ == "__main__":
-    results = asyncio.run(run_test_scenarios())
+    import argparse
+    
+    parser = argparse.ArgumentParser(
+        description='Run inventory management agent scenarios',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  python project_starter.py              # Process all quotes
+  python project_starter.py --quote 0    # Process first quote (index 0)
+  python project_starter.py --quote 5    # Process 6th quote (index 5)
+  python project_starter.py -q 2         # Process 3rd quote (index 2)
+        """
+    )
+    parser.add_argument(
+        '-q', '--quote',
+        type=int,
+        default=None,
+        metavar='INDEX',
+        help='Process only the quote at the specified index (0-based). If not specified, processes all quotes.'
+    )
+    
+    args = parser.parse_args()
+    
+    try:
+        results = run_test_scenarios(quote_index=args.quote)
+        print("\n" + "="*60)
+        print("✅ SCRIPT COMPLETED SUCCESSFULLY")
+        print("="*60)
+        print(f"\nProcessed {len(results)} customer requests")
+        print("Results saved to: test_results.csv")
+        
+    except KeyboardInterrupt:
+        print("\n\n" + "="*60)
+        print("⚠️  SCRIPT INTERRUPTED BY USER")
+        print("="*60)
+        print("\nThe script was stopped before completion.")
+        print("\nNote: Partial results may have been saved to test_results.csv")
+        print("\nTo resume:")
+        print("  • Re-run the script: python3 project_starter.py")
+        print("  • The script will process all requests from the beginning")
+        print("="*60 + "\n")
+        sys.exit(130)  # Standard exit code for Ctrl+C
+        
+    except Exception as e:
+        print("\n\n" + "="*60)
+        print("❌ FATAL ERROR")
+        print("="*60)
+        print(f"\nError Type: {type(e).__name__}")
+        print(f"Error Message: {str(e)}")
+        print("\nThis error occurred before processing could begin.")
+        print("\nCommon causes:")
+        print("  • Missing .env file or OPENAI_API_KEY")
+        print("  • Missing CSV files (quote_requests.csv, quotes.csv, quote_requests_sample.csv)")
+        print("  • Database initialization failure")
+        print("  • Import errors (missing dependencies)")
+        print("\nTroubleshooting:")
+        print("  1. Run: python3 test_crewai.py (to verify setup)")
+        print("  2. Check that all required files exist")
+        print("  3. Verify dependencies: pip install -r requirements.txt")
+        print("  4. Check .env file has valid OPENAI_API_KEY")
+        print("="*60 + "\n")
+        
+        # Enable full traceback in debug mode
+        import os
+        if os.getenv("DEBUG", "false").lower() == "true":
+            import traceback
+            print("[DEBUG MODE] Full traceback:")
+            traceback.print_exc()
+        
+        sys.exit(1)

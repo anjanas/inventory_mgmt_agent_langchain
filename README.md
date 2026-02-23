@@ -4,7 +4,7 @@ A multi-agent AI system for automated inventory management, quote generation, an
 
 ## Overview
 
-This system uses **Pydantic AI** to create a multi-agent architecture where specialized agents coordinate to:
+This system uses **CrewAI** to create a multi-agent architecture where specialized agents coordinate to:
 - Check inventory levels
 - Search historical quotes
 - Generate quotes for customers
@@ -22,33 +22,39 @@ This system uses **Pydantic AI** to create a multi-agent architecture where spec
 
 ## Architecture
 
+This project uses **CrewAI** framework, which structures agents with:
+- **Roles**: The agent's job title/function
+- **Goals**: What the agent aims to accomplish
+- **Backstories**: Context about the agent's expertise
+- **Tools**: Functions the agent can use
+- **Tasks**: Specific work assignments for agents
+- **Crews**: Teams of agents working together
+
 ### Agents
 
-1. **Inventory Agent**
-   - Checks stock levels for specific items
-   - Provides comprehensive inventory information
-   - Determines item availability for orders
-   - Tools: `check_stock_level`, `get_all_inventory_items`
+1. **Inventory Manager** (Inventory Agent)
+   - **Role**: Inventory Manager
+   - **Goal**: Check stock levels and provide comprehensive inventory information
+   - **Tools**: `check_stock_level`, `get_all_inventory_items`
+   - Handles inventory queries and stock level checks
 
-2. **Quoting Agent**
-   - Searches historical quotes for similar past orders
-   - Helps generate accurate quotes based on historical data
+2. **Quote Specialist** (Quoting Agent)
+   - **Role**: Quote Specialist
+   - **Goal**: Search historical quotes and help generate accurate quotes
+   - **Tools**: `search_historical_quotes`
    - Analyzes quote patterns and pricing trends
-   - Tools: `search_historical_quotes`
 
-3. **Ordering Agent**
-   - Creates transactions for stock orders and sales
-   - Checks cash balance before purchases
-   - Calculates delivery dates for orders
-   - Ensures sufficient funds before ordering
-   - Tools: `create_order_transaction`, `get_cash_balance_info`, `check_delivery_date`
+3. **Order Processor** (Ordering Agent)
+   - **Role**: Order Processor
+   - **Goal**: Create transactions, manage cash, and calculate delivery dates
+   - **Tools**: `create_order_transaction`, `get_cash_balance_info`, `check_delivery_date`
+   - Ensures sufficient funds before ordering stock
 
-4. **Orchestration Agent**
-   - Coordinates all specialized agents
-   - Routes requests to appropriate agents
-   - Manages multi-step workflows
-   - Synthesizes results into comprehensive responses
-   - Has access to all tools for coordination
+4. **Operations Coordinator** (Orchestration Agent)
+   - **Role**: Operations Coordinator
+   - **Goal**: Coordinate customer requests across specialized agents
+   - **Tools**: All tools (can delegate to other agents)
+   - Routes requests, manages workflows, and synthesizes results
 
 ### Database Schema
 
@@ -82,7 +88,7 @@ pip install -r requirements.txt
 3. Create a `.env` file in the project root:
 ```bash
 OPENAI_API_KEY=your_openai_api_key_here
-OPENAI_MODEL=gpt-4o  # Optional, defaults to gpt-4.1-nano
+OPENAI_MODEL=gpt-4  # Optional, defaults to gpt-4
 ```
 
 ### Required Files
@@ -111,26 +117,23 @@ This will:
 
 ### Programmatic Usage
 
-You can also use the agents programmatically:
+You can also use the crew programmatically:
 
 ```python
-import asyncio
-from project_starter import orchestration_agent, inventory_agent, quoting_agent, ordering_agent
+from project_starter import create_inventory_crew, create_orchestration_task
 
-async def example():
-    # Use orchestration agent for complex requests
-    result = await orchestration_agent.run(
-        "I need 500 sheets of A4 paper and 200 sheets of cardstock. Date: 2025-04-15"
-    )
-    print(result.output)
-    
-    # Or use specialized agents directly
-    inventory_result = await inventory_agent.run(
-        "Check stock for A4 paper as of 2025-04-15"
-    )
-    print(inventory_result.output)
+# Create a crew
+crew = create_inventory_crew()
 
-asyncio.run(example())
+# Create a task
+task = create_orchestration_task(
+    "I need 500 sheets of A4 paper and 200 sheets of cardstock. Date: 2025-04-15"
+)
+
+# Execute the crew
+crew.tasks = [task]
+result = crew.kickoff()
+print(result)
 ```
 
 ### Database Query Tool
@@ -250,18 +253,20 @@ After running tests, you'll get:
 
 - `pandas==2.2.3`: Data manipulation
 - `openai==1.76.0`: OpenAI API client
-- `pydantic-ai`: Multi-agent framework
+- `crewai`: Multi-agent framework
+- `crewai[tools]`: Additional tools for CrewAI
 - `SQLAlchemy==2.0.40`: Database ORM
 - `python-dotenv==1.1.0`: Environment variable management
 - `numpy`: Numerical operations (for inventory generation)
 
 ## Notes
 
-- The system uses a default model name from environment or falls back to `gpt-4.1-nano`
+- The system uses CrewAI framework with OpenAI models (defaults to `gpt-4`)
 - All dates should be in ISO format (YYYY-MM-DD)
 - The database is initialized with a starting cash balance of $50,000
 - Inventory is randomly generated (40% coverage) with reproducible seed
 - Transaction types must be either `'stock_orders'` or `'sales'`
+- CrewAI agents use role-based architecture with goals and backstories
 
 ## License
 
