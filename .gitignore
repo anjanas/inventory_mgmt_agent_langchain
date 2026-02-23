@@ -51,7 +51,7 @@ venv.bak/
 munder_difflin.db
 
 # Test results
-test_results.csv
+data/test_results.csv
 
 # Jupyter Notebook
 .ipynb_checkpoints

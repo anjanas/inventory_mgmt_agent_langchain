@@ -4,7 +4,7 @@ A multi-agent AI system for automated inventory management, quote generation, an
 
 ## Overview
 
-This system uses **CrewAI** to create a multi-agent architecture where specialized agents coordinate to:
+This system uses **LangChain** to create a multi-agent architecture where specialized agents coordinate to:
 - Check inventory levels
 - Search historical quotes
 - Generate quotes for customers
@@ -22,38 +22,36 @@ This system uses **CrewAI** to create a multi-agent architecture where specializ
 
 ## Architecture
 
-This project uses **CrewAI** framework, which structures agents with:
-- **Roles**: The agent's job title/function
-- **Goals**: What the agent aims to accomplish
-- **Backstories**: Context about the agent's expertise
-- **Tools**: Functions the agent can use
-- **Tasks**: Specific work assignments for agents
-- **Crews**: Teams of agents working together
+This project uses **LangChain** framework, which structures agents with:
+- **System Prompts**: Define the agent's role, goal, and behavior
+- **Tools**: Functions the agent can use (wrapped as StructuredTool)
+- **Agent Executors**: Configured agents that can execute tasks using tools
+- **LLM Integration**: Uses LiteLLM with Nebius AI cloud for inference and function calling
 
 ### Agents
 
 1. **Inventory Manager** (Inventory Agent)
-   - **Role**: Inventory Manager
+   - **System Prompt**: Defines role as expert inventory management specialist
    - **Goal**: Check stock levels and provide comprehensive inventory information
    - **Tools**: `check_stock_level`, `get_all_inventory_items`
    - Handles inventory queries and stock level checks
 
 2. **Quote Specialist** (Quoting Agent)
-   - **Role**: Quote Specialist
+   - **System Prompt**: Defines role as seasoned sales and pricing specialist
    - **Goal**: Search historical quotes and help generate accurate quotes
    - **Tools**: `search_historical_quotes`
    - Analyzes quote patterns and pricing trends
 
 3. **Order Processor** (Ordering Agent)
-   - **Role**: Order Processor
+   - **System Prompt**: Defines role as meticulous order processing specialist
    - **Goal**: Create transactions, manage cash, and calculate delivery dates
    - **Tools**: `create_order_transaction`, `get_cash_balance_info`, `check_delivery_date`
    - Ensures sufficient funds before ordering stock
 
 4. **Operations Coordinator** (Orchestration Agent)
-   - **Role**: Operations Coordinator
+   - **System Prompt**: Defines role as experienced operations coordinator
    - **Goal**: Coordinate customer requests across specialized agents
-   - **Tools**: All tools (can delegate to other agents)
+   - **Tools**: All tools (has access to all specialized tools)
    - Routes requests, manages workflows, and synthesizes results
 
 ### Database Schema
@@ -70,7 +68,7 @@ The system uses SQLite with the following tables:
 ### Prerequisites
 
 - Python 3.9 or higher
-- OpenAI API key
+- Nebius AI Studio API key
 
 ### Installation
 
@@ -87,25 +85,25 @@ pip install -r requirements.txt
 
 3. Create a `.env` file in the project root:
 ```bash
-OPENAI_API_KEY=your_openai_api_key_here
-OPENAI_MODEL=gpt-4  # Optional, defaults to gpt-4
+NEBIUS_API_KEY=your_nebius_ai_studio_api_key_here
+NEBIUS_MODEL=nebius/Qwen/Qwen3-235B-A22B  # Optional, see https://studio.nebius.ai/ for models
 ```
 
 ### Required Files
 
-The system expects the following CSV files:
-- `quote_requests.csv`: Historical customer quote requests
-- `quotes.csv`: Historical quotes with metadata
-- `quote_requests_sample.csv`: Sample requests for testing
+The system expects the following CSV files in the `data/` directory:
+- `data/historical_quote_requests.csv`: Historical customer quote requests
+- `data/historical_quotes.csv`: Historical quotes with metadata
+- `data/quote_requests.csv`: Sample requests for testing (agent input)
 
 ## Usage
 
 ### Running the Test Scenarios
 
-The main script processes customer requests from `quote_requests_sample.csv`:
+The main script processes customer requests from `data/quote_requests.csv`:
 
 ```bash
-python3 project_starter.py
+python3 -m src.project_starter
 ```
 
 This will:
@@ -113,27 +111,23 @@ This will:
 2. Process each customer request chronologically
 3. Update financial state after each request
 4. Generate a final financial report
-5. Save results to `test_results.csv`
+5. Save results to `data/test_results.csv`
 
 ### Programmatic Usage
 
-You can also use the crew programmatically:
+You can also use the agents programmatically:
 
 ```python
-from project_starter import create_inventory_crew, create_orchestration_task
+from src.project_starter import orchestration_agent, create_orchestration_prompt
 
-# Create a crew
-crew = create_inventory_crew()
-
-# Create a task
-task = create_orchestration_task(
-    "I need 500 sheets of A4 paper and 200 sheets of cardstock. Date: 2025-04-15"
+# Create a prompt for the request
+prompt = create_orchestration_prompt(
+    "I need 500 sheets of A4 paper and 200 sheets of cardstock. Date of request: 2025-04-15"
 )
 
-# Execute the crew
-crew.tasks = [task]
-result = crew.kickoff()
-print(result)
+# Execute the agent
+result = orchestration_agent.invoke({"input": prompt})
+print(result["output"])
 ```
 
 ### Database Query Tool
@@ -173,10 +167,11 @@ inventory-mgmt-agent/
 ├── requirements.txt           # Python dependencies
 ├── .env                        # Environment variables (create this)
 ├── munder_difflin.db          # SQLite database (created on first run)
-├── quote_requests.csv         # Historical quote requests
-├── quotes.csv                 # Historical quotes
-├── quote_requests_sample.csv  # Sample requests for testing
-└── test_results.csv           # Test output (generated after run)
+├── data/
+│   ├── historical_quote_requests.csv  # Historical quote requests
+│   ├── historical_quotes.csv          # Historical quotes
+│   ├── quote_requests.csv             # Sample requests for testing (agent input)
+│   └── test_results.csv               # Test output (generated after run)
 ```
 
 ## Key Components
@@ -193,13 +188,13 @@ inventory-mgmt-agent/
 
 ### Tools
 
-All tools are wrapped with Pydantic models for type safety:
-- `CheckStockInput/StockLevelOutput`
-- `GetAllInventoryInput/InventoryOutput`
-- `SearchQuotesInput/SearchQuotesOutput`
-- `CreateTransactionInput/TransactionOutput`
-- `CashBalanceInput/CashBalanceOutput`
-- `DeliveryDateInput/DeliveryDateOutput`
+All tools are wrapped as LangChain StructuredTool instances:
+- `check_stock_level_tool`: Check stock levels for specific items
+- `get_all_inventory_items_tool`: Get all inventory items with stock levels
+- `search_historical_quotes_tool`: Search historical quotes by keywords
+- `create_order_transaction_tool`: Create stock orders or sales transactions
+- `get_cash_balance_info_tool`: Get current cash balance
+- `check_delivery_date_tool`: Estimate supplier delivery dates
 
 ## Inventory Items
 
@@ -234,7 +229,7 @@ Delivery lead times based on order quantity:
 
 ## Testing
 
-The test system processes requests from `quote_requests_sample.csv` in chronological order, maintaining state between requests. Each request includes:
+The test system processes requests from `data/quote_requests.csv` in chronological order, maintaining state between requests. Each request includes:
 - Job type (office manager, hotel manager, etc.)
 - Event type (ceremony, parade, conference, etc.)
 - Order size (small, medium, large)
@@ -246,27 +241,29 @@ The test system processes requests from `quote_requests_sample.csv` in chronolog
 After running tests, you'll get:
 - Console output showing each request and response
 - Financial state updates after each request
-- `test_results.csv` with all request/response pairs and financial metrics
+- `data/test_results.csv` with all request/response pairs and financial metrics
 - Final financial report summary
 
 ## Dependencies
 
 - `pandas==2.2.3`: Data manipulation
-- `openai==1.76.0`: OpenAI API client
-- `crewai`: Multi-agent framework
-- `crewai[tools]`: Additional tools for CrewAI
+- `langchain>=0.1.0`: LangChain core framework
+- `langchain-community>=0.1.0`: LangChain community integrations (ChatLiteLLM)
+- `langchain-core>=0.1.0`: Core LangChain components
+- `litellm>=1.0.0`: LiteLLM for multi-provider LLM access
 - `SQLAlchemy==2.0.40`: Database ORM
 - `python-dotenv==1.1.0`: Environment variable management
 - `numpy`: Numerical operations (for inventory generation)
 
 ## Notes
 
-- The system uses CrewAI framework with OpenAI models (defaults to `gpt-4`)
+- The system uses LangChain with LiteLLM and Nebius AI cloud (default model: `nebius/Qwen/Qwen3-235B-A22B`)
 - All dates should be in ISO format (YYYY-MM-DD)
 - The database is initialized with a starting cash balance of $50,000
 - Inventory is randomly generated (40% coverage) with reproducible seed
 - Transaction types must be either `'stock_orders'` or `'sales'`
-- CrewAI agents use role-based architecture with goals and backstories
+- LangChain agents use system prompts to define roles and behavior
+- Agents use LiteLLM with Nebius AI for tool/function calling
 
 ## License
 

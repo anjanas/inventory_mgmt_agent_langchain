@@ -15,7 +15,7 @@ NC='\033[0m' # No Color
 # Check if database exists
 if [ ! -f "$DB_FILE" ]; then
     echo -e "${RED}Error: Database file '$DB_FILE' not found!${NC}"
-    echo "Please run project_starter.py first to initialize the database."
+    echo "Please run 'python -m src.project_starter' first to initialize the database."
     exit 1
 fi
 

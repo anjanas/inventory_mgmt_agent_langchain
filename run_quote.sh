@@ -1,5 +1,5 @@
 #!/bin/bash
-# Script to run a specific quote from quote_requests_sample.csv
+# Script to run a specific quote from quote_requests.csv
 # Usage: ./run_quote.sh [QUOTE_INDEX]
 #   - QUOTE_INDEX: 0-based index of the quote to process (optional)
 #   - If not provided, processes all quotes
@@ -23,11 +23,11 @@ source venv/bin/activate
 
 # Handle special flags
 if [ "$1" == "--list" ] || [ "$1" == "-l" ]; then
-    echo "Available quotes from quote_requests_sample.csv:"
+    echo "Available quotes from data/quote_requests.csv:"
     echo ""
-    python -c "
+    "$SCRIPT_DIR/venv/bin/python" -c "
 import pandas as pd
-df = pd.read_csv('quote_requests_sample.csv')
+df = pd.read_csv('data/quote_requests.csv')
 df['request_date'] = pd.to_datetime(df['request_date'], format='%m/%d/%y', errors='coerce')
 df = df.dropna(subset=['request_date']).sort_values('request_date').reset_index(drop=True)
 for i, row in df.iterrows():
@@ -41,7 +41,7 @@ fi
 # Check if quote index is provided
 if [ -z "$1" ]; then
     echo "Processing all quotes..."
-    python project_starter.py
+    "$SCRIPT_DIR/venv/bin/python" -m src.project_starter
 else
     QUOTE_INDEX="$1"
     
@@ -60,5 +60,5 @@ else
     fi
     
     echo "Processing quote index: $QUOTE_INDEX"
-    python project_starter.py --quote "$QUOTE_INDEX"
+    "$SCRIPT_DIR/venv/bin/python" -m src.project_starter --quote "$QUOTE_INDEX"
 fi

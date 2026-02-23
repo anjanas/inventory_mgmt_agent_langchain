@@ -1,5 +1,5 @@
 """
-Simple test script to verify CrewAI setup and basic functionality.
+Simple test script to verify LangChain setup and basic functionality.
 This script tests a single customer request to ensure everything is working.
 """
 
@@ -11,20 +11,20 @@ from datetime import datetime
 # Load environment variables
 load_dotenv()
 
-# Verify OpenAI API key
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-if not OPENAI_API_KEY:
-    print("ERROR: OPENAI_API_KEY not found in .env file")
+# Verify Nebius AI API key
+NEBIUS_API_KEY = os.getenv("NEBIUS_API_KEY")
+if not NEBIUS_API_KEY:
+    print("ERROR: NEBIUS_API_KEY not found in .env file")
     sys.exit(1)
 
-print("✓ OpenAI API key found")
-print("✓ Loading CrewAI components...")
+print("✓ Nebius AI API key found")
+print("✓ Loading LangChain components...")
 
 # Import after verifying API key
-from project_starter import (
+from src.project_starter import (
     init_database,
     db_engine,
-    create_orchestration_task,
+    create_orchestration_prompt,
     inventory_agent,
     quoting_agent,
     ordering_agent,
@@ -32,12 +32,13 @@ from project_starter import (
     check_stock_level,
     get_all_inventory_items,
     get_cash_balance_info,
-    Crew
+    check_stock_level_tool,
+    get_cash_balance_info_tool
 )
 
 print("✓ All imports successful")
 print("\n" + "="*60)
-print("CREWAI SETUP TEST")
+print("LANGCHAIN SETUP TEST")
 print("="*60)
 
 # Test 1: Database initialization
@@ -53,16 +54,22 @@ except Exception as e:
 print("\n[Test 2] Testing tools...")
 test_date = "2025-01-15"
 try:
-    # Test check_stock_level
-    result = check_stock_level.run({"item_name": "A4 paper", "as_of_date": test_date})
-    print(f"✓ check_stock_level tool works: {result[:50]}...")
+    # Test check_stock_level function directly
+    result = check_stock_level("A4 paper", test_date)
+    print(f"✓ check_stock_level function works: {result[:50]}...")
     
-    # Test get_cash_balance_info
-    result = get_cash_balance_info.run({"as_of_date": test_date})
-    print(f"✓ get_cash_balance_info tool works: {result[:50]}...")
+    # Test get_cash_balance_info function directly
+    result = get_cash_balance_info(test_date)
+    print(f"✓ get_cash_balance_info function works: {result[:50]}...")
+    
+    # Test LangChain tool
+    result = check_stock_level_tool.invoke({"item_name": "A4 paper", "as_of_date": test_date})
+    print(f"✓ check_stock_level_tool works: {result[:50]}...")
     
 except Exception as e:
     print(f"✗ Tool test failed: {e}")
+    import traceback
+    traceback.print_exc()
     sys.exit(1)
 
 # Test 3: Verify agents are created
@@ -70,42 +77,29 @@ print("\n[Test 3] Verifying agents...")
 agents = [inventory_agent, quoting_agent, ordering_agent, orchestration_agent]
 agent_names = ["Inventory Manager", "Quote Specialist", "Order Processor", "Operations Coordinator"]
 for agent, name in zip(agents, agent_names):
-    if agent and hasattr(agent, 'role'):
-        print(f"✓ {name} agent created (role: {agent.role})")
+    if agent and hasattr(agent, 'agent') and hasattr(agent, 'tools'):
+        print(f"✓ {name} agent created (has {len(agent.tools)} tools)")
     else:
         print(f"✗ {name} agent creation failed")
         sys.exit(1)
 
-# Test 4: Verify task and crew creation (without execution)
-print("\n[Test 4] Testing task and crew creation...")
+# Test 4: Verify prompt creation (without execution)
+print("\n[Test 4] Testing prompt creation...")
 
 test_request = "I need 100 sheets of A4 paper. Date of request: 2025-01-15"
 
 try:
-    # Create task
-    task = create_orchestration_task(test_request)
-    print(f"✓ Task created successfully")
-    print(f"  Task description length: {len(task.description)} characters")
-    print(f"  Task agent: {task.agent.role if hasattr(task.agent, 'role') else 'N/A'}")
+    # Create prompt
+    prompt = create_orchestration_prompt(test_request)
+    print(f"✓ Prompt created successfully")
+    print(f"  Prompt length: {len(prompt)} characters")
     
-    # Create crew
-    crew = Crew(
-        agents=[inventory_agent, quoting_agent, ordering_agent, orchestration_agent],
-        tasks=[task],
-        verbose=False,  # Set to False for test
-        process="sequential"
-    )
-    print("✓ Crew created successfully")
-    print(f"  Crew agents: {len(crew.agents)}")
-    print(f"  Crew tasks: {len(crew.tasks)}")
-    print(f"  Crew process: {crew.process}")
-    
-    print("\n[Note] Full crew execution test skipped to avoid API costs.")
-    print("       To test full execution, run: python3 project_starter.py")
-    print("       The crew is properly configured and ready to use!")
+    print("\n[Note] Full agent execution test skipped to avoid API costs.")
+    print("       To test full execution, run: python3 -m src.project_starter")
+    print("       The agents are properly configured and ready to use!")
     
 except Exception as e:
-    print(f"✗ Task/Crew creation failed: {e}")
+    print(f"✗ Prompt creation failed: {e}")
     import traceback
     traceback.print_exc()
     sys.exit(1)
@@ -125,5 +119,5 @@ except Exception as e:
 print("\n" + "="*60)
 print("ALL TESTS COMPLETED SUCCESSFULLY!")
 print("="*60)
-print("\nYour CrewAI setup is working correctly!")
-print("You can now run the full script with: python3 project_starter.py")
+print("\nYour LangChain setup is working correctly!")
+print("You can now run the full script with: python3 -m src.project_starter")
